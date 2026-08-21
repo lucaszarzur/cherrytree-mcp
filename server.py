@@ -150,8 +150,14 @@ def _read_raw() -> str:
 def _write_raw(old_raw: str, new_raw: str, target_uid: str | None = None) -> str:
     """Write new_raw to disk with backup + byte-by-byte audit + node identification."""
     path = Path(CTD_FILE)
-    bak_path = path.with_suffix(".ctd.bak")
+    bak_dir = path.parent / ".cherrytree-backups"
+    bak_dir.mkdir(exist_ok=True)
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    bak_path = bak_dir / f"{path.stem}_{ts}{path.suffix}"
     shutil.copy2(path, bak_path)
+    old_backups = sorted(bak_dir.glob(f"{path.stem}_*{path.suffix}"))
+    for old_bak in old_backups[:-10]:
+        old_bak.unlink()
     with open(path, "w", encoding="utf-8") as f:
         f.write(new_raw)
 
@@ -380,15 +386,31 @@ def _build_codebox_xml(char_offset, code, syntax="sh"):
     return f'<codebox {" ".join(parts)}>{_xml_text(code)}</codebox>'
 
 
-def _insert_point(raw: str, parent_id: int) -> Optional[int]:
-    """Where to insert a new child node in *raw*."""
+def _expand_self_closing(raw: str, unique_id: int) -> str:
+    """Convert a self-closing <node .../> to <node ...>\n</node> so children can be inserted."""
+    m = re.search(
+        rf'(<node\s+[^>]*?unique_id="{unique_id}"[^>]*?)/>', raw, re.DOTALL,
+    )
+    if m:
+        raw = raw[: m.end() - 2] + ">\n</node>" + raw[m.end() :]
+    return raw
+
+
+def _insert_point(raw: str, parent_id: int) -> tuple[Optional[int], str]:
+    """Where to insert a new child node in *raw*.  Returns (position, possibly-modified raw)."""
     if parent_id == 0:
         pos = raw.rfind("</cherrytree>")
-        return pos if pos >= 0 else None
+        return (pos, raw) if pos >= 0 else (None, raw)
     span = _find_node_span(raw, parent_id)
     if span is None:
-        return None
-    return span[1] - len("</node>")
+        return (None, raw)
+    tag_end = raw.find("/>", span[0], span[1])
+    if tag_end != -1 and tag_end + 2 == span[1]:
+        raw = _expand_self_closing(raw, parent_id)
+        span = _find_node_span(raw, parent_id)
+        if span is None:
+            return (None, raw)
+    return (span[1] - len("</node>"), raw)
 
 
 # ---------------------------------------------------------------------------
@@ -559,12 +581,11 @@ def create_node(name: str, content: str = "", content_xml: str = "", parent_id: 
     body = content_xml if content_xml else f"<rich_text>{_xml_text(content)}</rich_text>"
     node_xml = _build_node_xml(uid, name, body, tags, is_bold, foreground, custom_icon_id)
 
-    pos = _insert_point(raw, parent_id)
+    pos, raw = _insert_point(raw, parent_id)
     if pos is None:
         return f"Parent node {parent_id} not found."
-    old_raw = raw
     raw = raw[:pos] + node_xml + "\n" + raw[pos:]
-    audit = _write_raw(old_raw, raw, str(uid))
+    audit = _write_raw(raw, raw, str(uid))
     dest = "root" if parent_id == 0 else f"node {parent_id}"
     return f"Created node '{name}' (ID {uid}) under {dest}.\n{audit}"
 
@@ -598,12 +619,11 @@ def create_node_with_codebox(name: str, text_before: str = "", code: str = "", s
         body = f"{rt1}\n{cb}\n{rt2}"
     node_xml = _build_node_xml(uid, name, body, tags)
 
-    pos = _insert_point(raw, parent_id)
+    pos, raw = _insert_point(raw, parent_id)
     if pos is None:
         return f"Parent node {parent_id} not found."
-    old_raw = raw
     raw = raw[:pos] + node_xml + "\n" + raw[pos:]
-    audit = _write_raw(old_raw, raw, str(uid))
+    audit = _write_raw(raw, raw, str(uid))
     return f"Created node '{name}' (ID {uid}) with {syntax} codebox.\n{audit}"
 
 
@@ -828,7 +848,7 @@ def move_node(node_id: int, new_parent_id: int = 0) -> str:
         start -= 1
     raw = raw[:start] + raw[span[1] :]
 
-    pos = _insert_point(raw, new_parent_id)
+    pos, raw = _insert_point(raw, new_parent_id)
     if pos is None:
         return f"New parent {new_parent_id} not found after extraction."
     raw = raw[:pos] + "\n" + node_xml + "\n" + raw[pos:]
