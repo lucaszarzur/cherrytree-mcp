@@ -244,12 +244,14 @@ def _write_raw(old_raw: str, new_raw: str, target_uid: str | None = None) -> str
     else:
         lines.append("  integridade: OK")
 
-    # 4. XML validation
+    # 4. XML validation + rollback on failure
     try:
         etree.fromstring(disk.encode("utf-8"))
         lines.append("  XML parse: OK")
     except etree.XMLSyntaxError as e:
         lines.append(f"  XML parse: FAILED — {e}")
+        shutil.copy2(bak_path, path)
+        lines.append("  ROLLBACK: backup restaurado automaticamente")
 
     return "\n".join(lines)
 
@@ -298,6 +300,14 @@ def _find_node_span(raw: str, unique_id: int) -> Optional[tuple[int, int]]:
                 return (start, nxt_close + len(close_tag))
             pos = nxt_close + len(close_tag)
     return None
+
+
+def _expand_self_closing_xml(node_xml: str) -> str:
+    """If node_xml is a self-closing <node .../>, expand to <node ...>\n</node>."""
+    m = re.match(r'(<node\s[^>]*?)/>\s*$', node_xml, re.DOTALL)
+    if m:
+        return m.group(1) + ">\n</node>"
+    return node_xml
 
 
 def _node_body_span(node_xml: str) -> tuple[int, int]:
@@ -659,6 +669,12 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
     if 'readonly="1"' in node_xml[: node_xml.find(">")]:
         return f"Node {node_id} is read-only."
 
+    expanded = _expand_self_closing_xml(node_xml)
+    if expanded != node_xml:
+        raw = raw[: span[0]] + expanded + raw[span[1] :]
+        span = _find_node_span(raw, node_id)
+        node_xml = expanded
+
     bs, be = _node_body_span(node_xml)
     new_rt = content_xml if content_xml else f"<rich_text>{_xml_text(content)}</rich_text>"
 
@@ -699,6 +715,13 @@ def append_codebox_to_node(node_id: int, code: str = "", syntax: str = "sh", tex
     if span is None:
         return f"Node {node_id} not found in raw."
     node_xml = raw[span[0] : span[1]]
+
+    expanded = _expand_self_closing_xml(node_xml)
+    if expanded != node_xml:
+        raw = raw[: span[0]] + expanded + raw[span[1] :]
+        span = _find_node_span(raw, node_id)
+        node_xml = expanded
+
     _, be = _node_body_span(node_xml)
 
     if content_xml:
