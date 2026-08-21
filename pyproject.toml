@@ -1,0 +1,9 @@
+[project]
+name = "cherrytree-mcp"
+version = "0.1.0"
+description = "MCP server for CherryTree .ctd (XML) files"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.0.0",
+    "lxml>=5.0.0",
+]
