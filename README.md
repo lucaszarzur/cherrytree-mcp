@@ -121,6 +121,13 @@ Toda operação de escrita retorna um relatório como:
 
 Se qualquer byte fora da região alvo diferir entre backup e disco, o relatório exibe `CORRUPTED!` e `INTEGRITY FAILURE`.
 
+Todas as write tools retornam o relatório de auditoria na resposta. Em caso de falha no XML parse, o backup é restaurado automaticamente:
+
+```
+  XML parse: FAILED — <detalhes do erro>
+  ROLLBACK: backup restaurado automaticamente
+```
+
 ## Instalação
 
 ### 1. Criar virtualenv e instalar dependências
