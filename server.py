@@ -583,6 +583,12 @@ def create_node(name: str, content: str = "", content_xml: str = "", parent_id: 
         is_bold: Bold title.
         foreground: Title color hex (48-bit GTK: #RRRRGGGGBBBB).
         custom_icon_id: Icon ID.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report:
+        [AUDIT] readback, delta, change region, prefix/suffix integrity,
+        node count, target node identification, XML parse result.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     raw = _read_raw()
     _, root = _get_tree()
@@ -615,6 +621,10 @@ def create_node_with_codebox(name: str, text_before: str = "", code: str = "", s
         parent_id: Parent node ID (0 = top-level).
         tags: Tags.
         content_xml: Raw CherryTree XML body (overrides other content params). See create_node docs.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     raw = _read_raw()
     _, root = _get_tree()
@@ -643,6 +653,10 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
 
     WARNING: With append=False this REPLACES all body content (text, codeboxes, images, tables).
     Use append=True to safely add content at the end.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
 
     Args:
         node_id: Node ID.
@@ -701,6 +715,10 @@ def append_codebox_to_node(node_id: int, code: str = "", syntax: str = "sh", tex
         text_before: Text before codebox (ignored if content_xml is set).
         text_after: Text after codebox (ignored if content_xml is set).
         content_xml: Raw CherryTree XML to append. See create_node docs for format.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
@@ -759,6 +777,10 @@ def update_node_properties(node_id: int, name: Optional[str] = None, tags: Optio
         foreground: Title color hex.
         custom_icon_id: Icon ID.
         readonly: Read-only flag.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     raw = _read_raw()
     span = _find_node_span(raw, node_id)
@@ -805,6 +827,10 @@ def delete_node(node_id: int) -> str:
 
     Args:
         node_id: Node ID.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
@@ -840,6 +866,10 @@ def move_node(node_id: int, new_parent_id: int = 0) -> str:
     Args:
         node_id: Node to move.
         new_parent_id: Destination parent (0 = top-level).
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
@@ -888,6 +918,10 @@ def add_bookmark(node_id: int) -> str:
 
     Args:
         node_id: Node ID.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
@@ -912,6 +946,10 @@ def remove_bookmark(node_id: int) -> str:
 
     Args:
         node_id: Node ID.
+
+    Returns:
+        Confirmation message followed by byte-by-byte audit report.
+        On XML parse failure, backup is restored automatically (ROLLBACK).
     """
     raw = _read_raw()
     bm = re.search(r'<bookmarks\s+list="([^"]*)"', raw)
