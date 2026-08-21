@@ -79,8 +79,29 @@ Widgets são renderizados inline na posição `char_offset` (contagem de chars n
 
 - **Leituras** usam `lxml` para parsing/queries XML (seguro, sem write-back)
 - **Escritas** usam manipulação de string raw para evitar normalização de `\r` que corrompe `char_offset` em nodes não editados (bug do `lxml`/`ET` ao serializar)
-- **Backup** `.ctd.bak` criado automaticamente antes de cada escrita
+- **Backup** com timestamp criado automaticamente antes de cada escrita em `.cherrytree-backups/` (mantém os últimos 10)
 - **Auditoria** byte-a-byte após cada escrita: lê backup e arquivo novo do disco, compara prefixo/sufixo, identifica node alterado, conta total de nodes, valida XML
+
+### Backups
+
+Toda operação de escrita cria um backup **antes** de modificar o arquivo:
+
+```
+Documents/.cherrytree-backups/
+  Anotações_20260821_000345.ctd
+  Anotações_20260821_000639.ctd
+  Anotações_20260821_001800.ctd
+  ...
+```
+
+- Formato: `{nome}_{YYYYMMDD_HHMMSS}.ctd`
+- Retenção: últimos 10 backups (mais antigos são removidos automaticamente)
+- Localização: subpasta `.cherrytree-backups/` no mesmo diretório do arquivo `.ctd`
+
+Para restaurar manualmente:
+```bash
+cp "Documents/.cherrytree-backups/Anotações_20260821_000345.ctd" "Documents/Anotações.ctd"
+```
 
 ### Formato de auditoria
 
