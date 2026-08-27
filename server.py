@@ -142,6 +142,10 @@ def _resp(data):
 # WRITE helpers (raw string manipulation — preserves \r in untouched nodes)
 # ---------------------------------------------------------------------------
 
+def _file_mtime() -> float:
+    return os.path.getmtime(CTD_FILE)
+
+
 def _read_raw() -> str:
     with open(CTD_FILE, "r", encoding="utf-8") as f:
         return f.read()
@@ -322,6 +326,35 @@ def _node_body_span(node_xml: str) -> tuple[int, int]:
         close = node_xml.rfind("</node>")
         body_end = close if close >= 0 else len(node_xml)
     return (body_start, body_end)
+
+
+def _verify_node_content(node_id: int, expected_fragment: str) -> str | None:
+    """Post-write verification: confirm content landed in the correct node."""
+    try:
+        _, root = _get_tree()
+        node = _find_by_id(root, node_id)
+        if node is None:
+            return f"POST-WRITE WARNING: node {node_id} not found in parsed tree"
+        node_text = _plain_text(node)
+        snippet = re.sub(r'<[^>]+>', '', expected_fragment)[:80]
+        if snippet and snippet not in node_text:
+            parent = None
+            for p in root.iter("node"):
+                for c in p:
+                    if c.tag == "node" and int(c.get("unique_id", "0")) == node_id:
+                        parent = p
+                        break
+            parent_info = ""
+            if parent is not None:
+                parent_text = _plain_text(parent)
+                if snippet in parent_text:
+                    parent_info = (f" Content found in PARENT node {parent.get('unique_id')} "
+                                   f"(\"{parent.get('name', '')}\") instead!")
+            return (f"POST-WRITE WARNING: content not found inside node {node_id} "
+                    f"after write.{parent_info}")
+    except Exception:
+        pass
+    return None
 
 
 def _update_attr_in_tag(tag_str: str, attr_name: str, new_value: str) -> str:
@@ -674,7 +707,13 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
             where the widget renders; each widget occupies exactly 1 char.
         append: True = append, False = replace.
     """
+    mtime_before = _file_mtime()
     raw = _read_raw()
+
+    if _file_mtime() != mtime_before:
+        raw = _read_raw()
+        mtime_before = _file_mtime()
+
     span = _find_node_span(raw, node_id)
     if span is None:
         return f"Node {node_id} not found."
@@ -685,8 +724,6 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
 
     expanded = _expand_self_closing_xml(node_xml)
     if expanded != node_xml:
-        raw = raw[: span[0]] + expanded + raw[span[1] :]
-        span = _find_node_span(raw, node_id)
         node_xml = expanded
 
     bs, be = _node_body_span(node_xml)
@@ -700,7 +737,17 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
     old_raw = raw
     raw = raw[: span[0]] + new_node + raw[span[1] :]
     raw = _touch_ts(raw, node_id)
+
+    if _file_mtime() != mtime_before:
+        return (f"ABORTED: file was modified externally (likely CherryTree auto-save) "
+                f"between read and write for node {node_id}. Please retry.")
+
     audit = _write_raw(old_raw, raw, str(node_id))
+
+    verify = _verify_node_content(node_id, new_rt)
+    if verify:
+        audit += f"\n  {verify}"
+
     return f"{'Appended to' if append else 'Replaced content of'} node {node_id}.\n{audit}"
 
 
