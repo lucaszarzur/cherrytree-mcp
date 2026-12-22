@@ -193,17 +193,37 @@ def _backup(path: Path) -> Path:
     return bak_path
 
 
-def _replace_file(path: Path, data: bytes) -> None:
-    """Write data atomically: a crash midway never leaves a truncated document."""
+def _holds(path: Path, data: bytes) -> bool:
+    """True if the file has exactly this content. CherryTree moves it away briefly while saving."""
+    try:
+        return path.read_bytes() == data
+    except FileNotFoundError:
+        return False
+
+
+def _replace_file(path: Path, data: bytes, current: bytes) -> bool:
+    """Write data atomically: a crash midway never leaves a truncated document.
+
+    Returns False, writing nothing, if the file no longer holds `current`. That is
+    checked last, after the slow part, so a save from CherryTree is not overwritten.
+    """
     path = path.resolve()  # keep symlinks in place
+    try:
+        mode = path.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        return False
     fd, tmp = tempfile.mkstemp(prefix=".cherrytree-mcp-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        shutil.copymode(path, tmp)
+        if not _holds(path, current):
+            Path(tmp).unlink()
+            return False
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
+        return True
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -238,21 +258,32 @@ def _commit(message: str, old_raw: str, new_raw: str, expected: set[int]) -> str
     """Back up, write, verify and report.
 
     expected: IDs of the only nodes allowed to change. If any other node differs
-    afterwards, or the XML is invalid, the backup is restored.
+    afterwards, or the XML is invalid, the original is restored, unless another
+    program has saved the file in the meantime: its version is never overwritten.
     """
     path = Path(CTD_FILE)
     old_bytes, new_bytes = old_raw.encode("utf-8"), new_raw.encode("utf-8")
-    if path.read_bytes() != old_bytes:
-        return "ABORTED: the file was modified by another program during this operation. Nothing was written, please retry."
+    aborted = "ABORTED: the file was modified by another program during this operation. Nothing was written, please retry."
+    if not _holds(path, old_bytes):
+        return aborted
+    try:
+        bak_path = _backup(path)
+    except FileNotFoundError:
+        return aborted
+    if not _replace_file(path, new_bytes, current=old_bytes):
+        return aborted
 
-    bak_path = _backup(path)
-    _replace_file(path, new_bytes)
+    conflict = (
+        "CONFLICT: the file on disk is not what was written, most likely because another program saved it "
+        "right after this change. It was left as it is and this change may be missing: read the node again "
+        f"before retrying. The version from before this change is in {bak_path.name}."
+    )
+    if not _holds(path, new_bytes):
+        return conflict
 
-    disk_bytes, bak_bytes = path.read_bytes(), bak_path.read_bytes()
+    disk_bytes, bak_bytes = new_bytes, bak_path.read_bytes()
     problems = []
-    lines = [f"[AUDIT] readback {len(disk_bytes):,} bytes: {'OK' if disk_bytes == new_bytes else 'MISMATCH'}"]
-    if disk_bytes != new_bytes:
-        problems.append("the file on disk is not what was written")
+    lines = [f"[AUDIT] readback {len(disk_bytes):,} bytes: OK"]
     if bak_bytes != old_bytes:
         problems.append("the backup does not match the original document")
     lines.append(f"  size: {len(old_bytes):,} -> {len(new_bytes):,} bytes ({len(new_bytes) - len(old_bytes):+,})")
@@ -287,7 +318,8 @@ def _commit(message: str, old_raw: str, new_raw: str, expected: set[int]) -> str
             lines.append(f"  untouched nodes: {intact:,} verified, all identical")
 
     if problems:
-        _replace_file(path, old_bytes)
+        if not _replace_file(path, old_bytes, current=new_bytes):
+            return conflict
         lines.append("  ROLLBACK: original document restored")
         return f"FAILED: {'; '.join(problems)}. No changes were kept.\n" + "\n".join(lines)
     lines.append(f"  backup: {bak_path.name}")

@@ -248,7 +248,7 @@ Created node 'Restore runbook' (ID 7) under node 3.
 
 - **Automatic undo.** If the result is not valid XML, or any other node changed, the original document is restored.
 - **No half-written files.** The new version replaces the old one in a single step.
-- **No silent conflicts.** If another program changes the file during an operation, nothing is written.
+- **Your saves win.** If CherryTree saves the file during an operation, the assistant's change is dropped or reported as a conflict, and your version is kept. There is no merge and no shared file lock, so avoid saving at the exact moment the assistant is writing.
 - **Read-only nodes are respected.** Their content can't be edited until you unlock them.
 - **Untouched nodes keep their exact bytes.** The file is edited in place, not regenerated.
 
@@ -285,7 +285,7 @@ The server runs locally and makes no network requests. The notes your assistant 
 
 <br>
 
-Yes. Turn on [live updates](#-turn-on-live-updates) and save your edits before asking for changes.
+Yes. Turn on [live updates](#-turn-on-live-updates) and save your edits before asking for changes. CherryTree and this server both write the whole file, so two edits made at the same time are not merged, even in different nodes.
 
 </details>
 

@@ -76,6 +76,54 @@ def test_external_change_aborts_the_write(ct):
     assert ct.doc.read_bytes() == DOC + b"\n"
 
 
+@pytest.mark.parametrize("moment", ["during the backup", "after the backup", "while CherryTree has the file moved away"])
+def test_save_before_the_write_wins(ct, monkeypatch, moment):
+    saved = DOC.replace(b"one", b"edited by the user")
+    backup = ct._backup
+
+    def interrupted(path):
+        if moment == "during the backup":
+            path.write_bytes(saved)
+        result = backup(path)
+        if moment == "after the backup":
+            path.write_bytes(saved)
+        elif moment != "during the backup":
+            path.unlink()
+        return result
+
+    monkeypatch.setattr(ct, "_backup", interrupted)
+    assert ct.update_node_content(2, content="x").startswith("ABORTED")
+    if "moved" in moment:
+        assert not ct.doc.exists()
+    else:
+        assert ct.doc.read_bytes() == saved
+    assert not list(ct.doc.parent.glob(".cherrytree-mcp-*"))
+
+
+@pytest.mark.parametrize("new, nth", [
+    ({"content": "x"}, 1),
+    ({"content_xml": "<rich_text>broken"}, 1),
+    ({"content_xml": "<rich_text>broken"}, 2),
+])
+def test_save_after_the_write_is_never_rolled_back(ct, monkeypatch, new, nth):
+    saved = DOC.replace(b"one", b"edited by the user")
+    replace, calls = ct._replace_file, []
+
+    def interrupted(path, data, current):
+        calls.append(data)
+        if len(calls) == 2 == nth:  # just before the rollback
+            path.write_bytes(saved)
+        result = replace(path, data, current)
+        if len(calls) == 1 == nth:  # just after the write
+            path.write_bytes(saved)
+        return result
+
+    monkeypatch.setattr(ct, "_replace_file", interrupted)
+    assert ct.update_node_content(2, **new).startswith("CONFLICT")
+    assert ct.doc.read_bytes() == saved
+    assert ct.backups()[-1].read_bytes() == DOC
+
+
 def test_offsets_count_existing_widgets(ct):
     ct.update_node_content(2, content="abc")
     ct.append_codebox_to_node(2, code="1", text_before="\n", text_after="\n")
