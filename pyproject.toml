@@ -1,9 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "cherrytree-mcp"
-version = "0.1.0"
-description = "MCP server for CherryTree .ctd (XML) files"
+version = "0.2.0"
+description = "MCP server that lets AI assistants read and write CherryTree .ctd notes"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = ["cherrytree", "mcp", "notes", "claude"]
 dependencies = [
-    "mcp[cli]>=1.0.0",
+    "mcp[cli]>=2.0.0",
     "lxml>=5.0.0",
 ]
+
+[project.scripts]
+cherrytree-mcp = "server:main"
+
+[project.urls]
+Repository = "https://github.com/lucaszarzur/cherrytree-mcp"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+py-modules = ["server"]

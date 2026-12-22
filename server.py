@@ -2,14 +2,17 @@
 """CherryTree MCP Server — read/write CherryTree .ctd (XML) files.
 
 READS use lxml for proper XML querying (safe, no write-back).
-WRITES use raw string manipulation to avoid \r normalization that
-corrupts char_offsets in untouched nodes (lxml/ET strip \r on write).
+WRITES edit the raw text, so nodes that are not touched keep their exact bytes.
+Every write is backed up, verified node by node, and rolled back if anything
+outside the target changed.
 """
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
@@ -18,6 +21,8 @@ from lxml import etree
 from mcp.server import MCPServer
 
 CTD_FILE = os.environ.get("CHERRYTREE_FILE", "")
+BACKUPS_TO_KEEP = 10
+WIDGET_TAGS = ("codebox", "table", "encoded_png")
 
 mcp = MCPServer(
     name="cherrytree",
@@ -55,11 +60,27 @@ def _find_by_id(root, uid):
 
 def _find_by_name(root, name):
     low = name.lower()
-    return [n for n in root.iter("node") if low in n.get("name", "").lower()]
+    return [n for n in root.iter("node") if low in _resolve_shared(root, n).get("name", "").lower()]
 
 
 def _plain_text(node):
     return "".join(c.text or "" for c in node if c.tag == "rich_text")
+
+
+def _content_length(node) -> int:
+    """Length of a node's text buffer: every widget takes up one character."""
+    return len(_plain_text(node)) + sum(1 for c in node if c.tag in WIDGET_TAGS)
+
+
+def _master_id(node) -> int:
+    """ID of the node that holds the content of a shared node (0 = not shared)."""
+    return max(0, int(node.get("master_id") or 0))
+
+
+def _resolve_shared(root, node):
+    """A shared node has no name or content of its own: return the node that has them."""
+    master = _find_by_id(root, _master_id(node)) if _master_id(node) else None
+    return node if master is None else master
 
 
 def _child_nodes(node):
@@ -72,29 +93,32 @@ def _node_path(node, root):
         for c in p:
             if c.tag == "node":
                 parent_map[c] = p
-    parts = [node.get("name", "")]
+    parts = [_resolve_shared(root, node).get("name", "")]
     cur = node
     while cur in parent_map and parent_map[cur].tag == "node":
         cur = parent_map[cur]
-        parts.insert(0, cur.get("name", ""))
+        parts.insert(0, _resolve_shared(root, cur).get("name", ""))
     return " / ".join(parts)
 
 
 def _summary(node, root, path=False):
-    text = _plain_text(node)
+    src = _resolve_shared(root, node)
+    text = _plain_text(src)
     d = {
         "id": int(node.get("unique_id", "0")),
-        "name": node.get("name", ""),
+        "name": src.get("name", ""),
         "children_count": len(_child_nodes(node)),
         "text_length": len(text),
-        "tags": node.get("tags", ""),
-        "is_bold": node.get("is_bold") == "1",
-        "readonly": node.get("readonly") == "1",
-        "icon_id": int(node.get("custom_icon_id", "0")),
-        "foreground": node.get("foreground", ""),
-        "ts_creation": int(node.get("ts_creation", "0")),
-        "ts_lastsave": int(node.get("ts_lastsave", "0")),
+        "tags": src.get("tags", ""),
+        "is_bold": src.get("is_bold") == "1",
+        "readonly": src.get("readonly") == "1",
+        "icon_id": int(src.get("custom_icon_id", "0")),
+        "foreground": src.get("foreground", ""),
+        "ts_creation": int(src.get("ts_creation", "0")),
+        "ts_lastsave": int(src.get("ts_lastsave", "0")),
     }
+    if src is not node:
+        d["shared_with"] = int(src.get("unique_id", "0"))
     if path:
         d["path"] = _node_path(node, root)
     return d
@@ -142,130 +166,145 @@ def _resp(data):
 # WRITE helpers (raw string manipulation — preserves \r in untouched nodes)
 # ---------------------------------------------------------------------------
 
-def _file_mtime() -> float:
-    return os.path.getmtime(CTD_FILE)
-
-
 def _read_raw() -> str:
-    with open(CTD_FILE, "r", encoding="utf-8") as f:
+    """Read the document as is: newline="" keeps every line ending untouched."""
+    if not CTD_FILE:
+        raise ValueError("CHERRYTREE_FILE env var not set.")
+    with open(CTD_FILE, "r", encoding="utf-8", newline="") as f:
         return f.read()
 
 
-def _write_raw(old_raw: str, new_raw: str, target_uid: str | None = None) -> str:
-    """Write new_raw to disk with backup + byte-by-byte audit + node identification."""
-    path = Path(CTD_FILE)
+def _backup(path: Path) -> Path:
+    """Copy the document to .cherrytree-backups/ and drop the oldest copies."""
     bak_dir = path.parent / ".cherrytree-backups"
     bak_dir.mkdir(exist_ok=True)
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    bak_path = bak_dir / f"{path.stem}_{ts}{path.suffix}"
+    while True:
+        now = time.time()
+        ts = time.strftime("%Y%m%d_%H%M%S", time.localtime(now))
+        bak_path = bak_dir / f"{path.stem}_{ts}_{int(now % 1 * 1_000_000):06d}{path.suffix}"
+        if not bak_path.exists():
+            break
     shutil.copy2(path, bak_path)
-    old_backups = sorted(bak_dir.glob(f"{path.stem}_*{path.suffix}"))
-    for old_bak in old_backups[:-10]:
-        old_bak.unlink()
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(new_raw)
 
-    lines = []
+    # Match the timestamp too: "notes_*" alone would also match "notes_work_..."
+    own = re.compile(rf"{re.escape(path.stem)}_\d{{8}}_\d{{6}}(_\d{{6}})?{re.escape(path.suffix)}")
+    for old in sorted(p for p in bak_dir.iterdir() if own.fullmatch(p.name))[:-BACKUPS_TO_KEEP]:
+        old.unlink(missing_ok=True)
+    return bak_path
 
-    # 1. Read both from disk — fully independent verification
-    with open(bak_path, "r", encoding="utf-8") as f:
-        bak = f.read()
-    with open(path, "r", encoding="utf-8") as f:
-        disk = f.read()
 
-    readback_ok = disk == new_raw
-    lines.append(f"[AUDIT] readback {len(disk):,} bytes: {'OK' if readback_ok else 'MISMATCH!'}")
-    if not readback_ok:
-        return "\n".join(lines)
-
-    delta = len(disk) - len(bak)
-    lines.append(f"  delta: {delta:+d} bytes ({len(bak):,} -> {len(disk):,})")
-
-    # 2. Fast byte-by-byte: find change boundaries (single pass, O(N))
-    min_len = min(len(bak), len(disk))
-    first_diff = 0
-    while first_diff < min_len and bak[first_diff] == disk[first_diff]:
-        first_diff += 1
-
-    if first_diff == min_len and len(bak) == len(disk):
-        lines.append("  no differences (identical files)")
-        return "\n".join(lines)
-
-    oi, ni = len(bak) - 1, len(disk) - 1
-    while oi >= first_diff and ni >= first_diff and bak[oi] == disk[ni]:
-        oi -= 1
-        ni -= 1
-    bak_end, disk_end = oi + 1, ni + 1
-
-    prefix_ok = bak[:first_diff] == disk[:first_diff]
-    suffix_ok = bak[bak_end:] == disk[disk_end:]
-
-    lines.append(f"  change region: bak[{first_diff:,}:{bak_end:,}] -> disk[{first_diff:,}:{disk_end:,}]")
-    lines.append(f"  prefix ({first_diff:,} bytes): {'OK' if prefix_ok else 'CORRUPTED!'}")
-    lines.append(f"  suffix ({len(bak) - bak_end:,} bytes): {'OK' if suffix_ok else 'CORRUPTED!'}")
-
-    # 3. Node-level verification (fast: only checks target node span)
-    total_nodes_bak = len(re.findall(r'<node\s', bak))
-    total_nodes_disk = len(re.findall(r'<node\s', disk))
-    nodes_delta = total_nodes_disk - total_nodes_bak
-    lines.append(f"  nodes: {total_nodes_bak} (backup) -> {total_nodes_disk} (disco) [{nodes_delta:+d}]")
-
-    if target_uid:
-        bak_span = _find_node_span(bak, target_uid)
-        disk_span = _find_node_span(disk, target_uid)
-        target_name = ""
-        if disk_span:
-            nm = re.search(r'name="([^"]*)"', disk[disk_span[0]:disk_span[0]+500])
-            target_name = nm.group(1) if nm else ""
-        elif bak_span:
-            nm = re.search(r'name="([^"]*)"', bak[bak_span[0]:bak_span[0]+500])
-            target_name = nm.group(1) if nm else ""
-
-        if nodes_delta > 0 and not bak_span and disk_span:
-            lines.append(f"  node adicionado: {target_uid} \"{target_name}\" (alvo)")
-        elif nodes_delta < 0 and bak_span and not disk_span:
-            lines.append(f"  node removido: {target_uid} \"{target_name}\" (alvo)")
-        elif bak_span and disk_span:
-            lines.append(f"  node alterado: {target_uid} \"{target_name}\" (alvo)")
-
-        change_inside_target = False
-        if bak_span and first_diff >= bak_span[0] and first_diff <= bak_span[1]:
-            change_inside_target = True
-        if disk_span and first_diff >= disk_span[0] and first_diff <= disk_span[1]:
-            change_inside_target = True
-        if not bak_span and disk_span:
-            change_inside_target = True
-        if bak_span and not disk_span:
-            change_inside_target = True
-
-        if not change_inside_target:
-            lines.append(f"  WARNING: mudanca em offset {first_diff:,} esta fora do node alvo {target_uid}")
-    else:
-        lines.append("  mudanca fora de nodes (bookmarks/root)")
-
-    if not prefix_ok or not suffix_ok:
-        lines.append("  INTEGRITY FAILURE: bytes fora da regiao alvo diferem!")
-    else:
-        lines.append("  integridade: OK")
-
-    # 4. XML validation + rollback on failure
+def _replace_file(path: Path, data: bytes) -> None:
+    """Write data atomically: a crash midway never leaves a truncated document."""
+    path = path.resolve()  # keep symlinks in place
+    fd, tmp = tempfile.mkstemp(prefix=".cherrytree-mcp-", dir=path.parent)
     try:
-        etree.fromstring(disk.encode("utf-8"))
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        shutil.copymode(path, tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _node_fingerprints(root) -> dict[str, str]:
+    """Hash each node on its own: attributes, parent and content, without its children."""
+    out: dict[str, str] = {}
+    for node in root.iter("node"):
+        parent = node.getparent()
+        h = hashlib.sha256(repr((sorted(node.attrib.items()), parent.get("unique_id"))).encode())
+        for c in node:
+            if c.tag != "node":
+                h.update(etree.tostring(c, with_tail=False))
+        uid = node.get("unique_id", "")
+        out[uid] = out.get(uid, "") + h.hexdigest()
+    return out
+
+
+def _common_prefix_len(a: str, b: str) -> int:
+    lo, hi = 0, min(len(a), len(b))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[lo:mid] == b[lo:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _commit(message: str, old_raw: str, new_raw: str, expected: set[int]) -> str:
+    """Back up, write, verify and report.
+
+    expected: IDs of the only nodes allowed to change. If any other node differs
+    afterwards, or the XML is invalid, the backup is restored.
+    """
+    path = Path(CTD_FILE)
+    old_bytes, new_bytes = old_raw.encode("utf-8"), new_raw.encode("utf-8")
+    if path.read_bytes() != old_bytes:
+        return "ABORTED: the file was modified by another program during this operation. Nothing was written, please retry."
+
+    bak_path = _backup(path)
+    _replace_file(path, new_bytes)
+
+    disk_bytes, bak_bytes = path.read_bytes(), bak_path.read_bytes()
+    problems = []
+    lines = [f"[AUDIT] readback {len(disk_bytes):,} bytes: {'OK' if disk_bytes == new_bytes else 'MISMATCH'}"]
+    if disk_bytes != new_bytes:
+        problems.append("the file on disk is not what was written")
+    if bak_bytes != old_bytes:
+        problems.append("the backup does not match the original document")
+    lines.append(f"  size: {len(old_bytes):,} -> {len(new_bytes):,} bytes ({len(new_bytes) - len(old_bytes):+,})")
+
+    start = _common_prefix_len(old_raw, new_raw)
+    lines.append(f"  first change at character {start:,}")
+
+    try:
+        after = _node_fingerprints(etree.fromstring(disk_bytes))
         lines.append("  XML parse: OK")
     except etree.XMLSyntaxError as e:
-        lines.append(f"  XML parse: FAILED — {e}")
-        shutil.copy2(bak_path, path)
-        lines.append("  ROLLBACK: backup restaurado automaticamente")
+        after = None
+        lines.append(f"  XML parse: FAILED - {e}")
+        problems.append("the result is not valid XML")
 
-    return "\n".join(lines)
+    if after is not None:
+        before = _node_fingerprints(etree.fromstring(bak_bytes))
+        added = sorted(after.keys() - before.keys(), key=int)
+        removed = sorted(before.keys() - after.keys(), key=int)
+        changed = sorted((u for u in before.keys() & after.keys() if before[u] != after[u]), key=int)
+        lines.append(f"  nodes: {len(before):,} -> {len(after):,}")
+        for label, uids in (("added", added), ("removed", removed), ("changed", changed)):
+            if uids:
+                more = f" and {len(uids) - 20} more" if len(uids) > 20 else ""
+                lines.append(f"  {label}: {', '.join(uids[:20])}{more}")
+        unexpected = [u for u in added + removed + changed if int(u) not in expected]
+        if unexpected:
+            lines.append(f"  untouched nodes: CHANGED ({', '.join(unexpected[:20])})")
+            problems.append("nodes outside the target changed")
+        else:
+            intact = len(before.keys() & after.keys()) - len(changed)
+            lines.append(f"  untouched nodes: {intact:,} verified, all identical")
+
+    if problems:
+        _replace_file(path, old_bytes)
+        lines.append("  ROLLBACK: original document restored")
+        return f"FAILED: {'; '.join(problems)}. No changes were kept.\n" + "\n".join(lines)
+    lines.append(f"  backup: {bak_path.name}")
+    return f"{message}\n" + "\n".join(lines)
 
 
 def _xml_attr(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
+def _lf(s: str) -> str:
+    """XML parsers read \\r\\n as \\n, so convert first to keep offsets right."""
+    return s.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _xml_text(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _lf(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def _find_node_span(raw: str, unique_id: int) -> Optional[tuple[int, int]]:
@@ -328,39 +367,25 @@ def _node_body_span(node_xml: str) -> tuple[int, int]:
     return (body_start, body_end)
 
 
-def _verify_node_content(node_id: int, expected_fragment: str) -> str | None:
-    """Post-write verification: confirm content landed in the correct node."""
-    try:
-        _, root = _get_tree()
-        node = _find_by_id(root, node_id)
-        if node is None:
-            return f"POST-WRITE WARNING: node {node_id} not found in parsed tree"
-        node_text = _plain_text(node)
-        snippet = re.sub(r'<[^>]+>', '', expected_fragment)[:80]
-        if snippet and snippet not in node_text:
-            parent = None
-            for p in root.iter("node"):
-                for c in p:
-                    if c.tag == "node" and int(c.get("unique_id", "0")) == node_id:
-                        parent = p
-                        break
-            parent_info = ""
-            if parent is not None:
-                parent_text = _plain_text(parent)
-                if snippet in parent_text:
-                    parent_info = (f" Content found in PARENT node {parent.get('unique_id')} "
-                                   f"(\"{parent.get('name', '')}\") instead!")
-            return (f"POST-WRITE WARNING: content not found inside node {node_id} "
-                    f"after write.{parent_info}")
-    except Exception:
-        pass
+def _content_edit_error(root, node_id: int) -> str | None:
+    """Reason why a node's content cannot be edited, if any."""
+    node = _find_by_id(root, node_id)
+    if node is None:
+        return f"Node {node_id} not found."
+    if _master_id(node):
+        return f"Node {node_id} is shared: its content lives in node {_master_id(node)}. Edit that node instead."
+    if node.get("readonly") == "1":
+        return f"Node {node_id} is read-only."
     return None
 
 
 def _update_attr_in_tag(tag_str: str, attr_name: str, new_value: str) -> str:
-    pat = re.compile(rf'{attr_name}="[^"]*"')
+    pat = re.compile(rf'(?<![\w-]){attr_name}="[^"]*"')
     repl = f'{attr_name}="{_xml_attr(new_value)}"'
-    return pat.sub(lambda _: repl, tag_str, count=1)
+    new_tag, found = pat.subn(lambda _: repl, tag_str, count=1)
+    if not found:  # older documents may lack the attribute
+        new_tag = re.sub(r"\s*/?>$", lambda m: f" {repl}{m.group(0).strip()}", tag_str)
+    return new_tag
 
 
 def _touch_ts(raw: str, unique_id: int) -> str:
@@ -503,7 +528,7 @@ def read_node(node_id: int = 0, node_name: str = "", include_formatting: bool = 
     _, root = _get_tree()
     if node_id > 0:
         n = _find_by_id(root, node_id)
-        nodes = [n] if n else []
+        nodes = [n] if n is not None else []
     elif node_name:
         nodes = _find_by_name(root, node_name)
     else:
@@ -514,10 +539,11 @@ def read_node(node_id: int = 0, node_name: str = "", include_formatting: bool = 
     results = []
     for n in nodes[:10]:
         info = _summary(n, root, path=True)
-        info["content"] = _plain_text(n)
+        src = _resolve_shared(root, n)
+        info["content"] = _plain_text(src)
         if include_formatting:
             segs = []
-            for c in n:
+            for c in src:
                 if c.tag == "rich_text":
                     seg = {"text": c.text or ""}
                     if c.attrib:
@@ -525,12 +551,12 @@ def read_node(node_id: int = 0, node_name: str = "", include_formatting: bool = 
                     segs.append(seg)
             info["rich_text_segments"] = segs
         if include_widgets:
-            w = _widgets_info(n)
+            w = _widgets_info(src)
             if w:
                 info["widgets"] = w
         children = _child_nodes(n)
         if children:
-            info["children"] = [{"id": int(c.get("unique_id", "0")), "name": c.get("name", "")} for c in children]
+            info["children"] = [{"id": int(c.get("unique_id", "0")), "name": _resolve_shared(root, c).get("name", "")} for c in children]
         results.append(info)
     return _resp(results[0] if len(results) == 1 else results)
 
@@ -585,7 +611,7 @@ def list_bookmarks() -> str:
     results = []
     for bid in ids:
         n = _find_by_id(root, bid)
-        results.append(_summary(n, root, path=True) if n else {"id": bid, "error": "not found"})
+        results.append(_summary(n, root, path=True) if n is not None else {"id": bid, "error": "not found"})
     return _resp(results)
 
 
@@ -618,10 +644,10 @@ def create_node(name: str, content: str = "", content_xml: str = "", parent_id: 
         custom_icon_id: Icon ID.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report:
-        [AUDIT] readback, delta, change region, prefix/suffix integrity,
-        node count, target node identification, XML parse result.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report:
+        [AUDIT] readback, size, XML parse result, nodes added/removed/changed,
+        and confirmation that every other node is identical.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     raw = _read_raw()
     _, root = _get_tree()
@@ -630,13 +656,13 @@ def create_node(name: str, content: str = "", content_xml: str = "", parent_id: 
     body = content_xml if content_xml else f"<rich_text>{_xml_text(content)}</rich_text>"
     node_xml = _build_node_xml(uid, name, body, tags, is_bold, foreground, custom_icon_id)
 
+    old_raw = raw
     pos, raw = _insert_point(raw, parent_id)
     if pos is None:
         return f"Parent node {parent_id} not found."
     raw = raw[:pos] + node_xml + "\n" + raw[pos:]
-    audit = _write_raw(raw, raw, str(uid))
     dest = "root" if parent_id == 0 else f"node {parent_id}"
-    return f"Created node '{name}' (ID {uid}) under {dest}.\n{audit}"
+    return _commit(f"Created node '{name}' (ID {uid}) under {dest}.", old_raw, raw, {uid})
 
 
 @mcp.tool()
@@ -656,8 +682,8 @@ def create_node_with_codebox(name: str, text_before: str = "", code: str = "", s
         content_xml: Raw CherryTree XML body (overrides other content params). See create_node docs.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     raw = _read_raw()
     _, root = _get_tree()
@@ -667,17 +693,17 @@ def create_node_with_codebox(name: str, text_before: str = "", code: str = "", s
         body = content_xml
     else:
         rt1 = f"<rich_text>{_xml_text(text_before)}</rich_text>"
-        cb = _build_codebox_xml(len(text_before), code, syntax)
+        cb = _build_codebox_xml(len(_lf(text_before)), code, syntax)
         rt2 = f"<rich_text>{_xml_text(text_after)}</rich_text>"
         body = f"{rt1}\n{cb}\n{rt2}"
     node_xml = _build_node_xml(uid, name, body, tags)
 
+    old_raw = raw
     pos, raw = _insert_point(raw, parent_id)
     if pos is None:
         return f"Parent node {parent_id} not found."
     raw = raw[:pos] + node_xml + "\n" + raw[pos:]
-    audit = _write_raw(raw, raw, str(uid))
-    return f"Created node '{name}' (ID {uid}) with {syntax} codebox.\n{audit}"
+    return _commit(f"Created node '{name}' (ID {uid}) with {syntax} codebox.", old_raw, raw, {uid})
 
 
 @mcp.tool()
@@ -688,8 +714,8 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
     Use append=True to safely add content at the end.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
 
     Args:
         node_id: Node ID.
@@ -707,20 +733,15 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
             where the widget renders; each widget occupies exactly 1 char.
         append: True = append, False = replace.
     """
-    mtime_before = _file_mtime()
     raw = _read_raw()
-
-    if _file_mtime() != mtime_before:
-        raw = _read_raw()
-        mtime_before = _file_mtime()
-
+    _, root = _get_tree()
+    error = _content_edit_error(root, node_id)
+    if error:
+        return error
     span = _find_node_span(raw, node_id)
     if span is None:
-        return f"Node {node_id} not found."
+        return f"Node {node_id} not found in raw."
     node_xml = raw[span[0] : span[1]]
-
-    if 'readonly="1"' in node_xml[: node_xml.find(">")]:
-        return f"Node {node_id} is read-only."
 
     expanded = _expand_self_closing_xml(node_xml)
     if expanded != node_xml:
@@ -738,17 +759,8 @@ def update_node_content(node_id: int, content: str = "", content_xml: str = "", 
     raw = raw[: span[0]] + new_node + raw[span[1] :]
     raw = _touch_ts(raw, node_id)
 
-    if _file_mtime() != mtime_before:
-        return (f"ABORTED: file was modified externally (likely CherryTree auto-save) "
-                f"between read and write for node {node_id}. Please retry.")
-
-    audit = _write_raw(old_raw, raw, str(node_id))
-
-    verify = _verify_node_content(node_id, new_rt)
-    if verify:
-        audit += f"\n  {verify}"
-
-    return f"{'Appended to' if append else 'Replaced content of'} node {node_id}.\n{audit}"
+    verb = "Appended to" if append else "Replaced content of"
+    return _commit(f"{verb} node {node_id}.", old_raw, raw, {node_id})
 
 
 @mcp.tool()
@@ -764,18 +776,18 @@ def append_codebox_to_node(node_id: int, code: str = "", syntax: str = "sh", tex
         content_xml: Raw CherryTree XML to append. See create_node docs for format.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
-    if node is None:
-        return f"Node {node_id} not found."
-    if node.get("readonly") == "1":
-        return f"Node {node_id} is read-only."
-    existing_len = len(_plain_text(node))
+    error = _content_edit_error(root, node_id)
+    if error:
+        return error
+    existing_len = _content_length(node)
 
     raw = _read_raw()
+    old_raw = raw
     span = _find_node_span(raw, node_id)
     if span is None:
         return f"Node {node_id} not found in raw."
@@ -792,24 +804,20 @@ def append_codebox_to_node(node_id: int, code: str = "", syntax: str = "sh", tex
     if content_xml:
         insert = content_xml + "\n"
         new_node = node_xml[:be] + insert + node_xml[be:]
-        old_raw = raw
         raw = raw[: span[0]] + new_node + raw[span[1] :]
         raw = _touch_ts(raw, node_id)
-        audit = _write_raw(old_raw, raw, str(node_id))
-        return f"Appended raw XML to node {node_id}.\n{audit}"
+        return _commit(f"Appended raw XML to node {node_id}.", old_raw, raw, {node_id})
 
-    offset = existing_len + len(text_before)
+    offset = existing_len + len(_lf(text_before))
     rt1 = f"<rich_text>{_xml_text(text_before)}</rich_text>"
     cb = _build_codebox_xml(offset, code, syntax)
     rt2 = f"<rich_text>{_xml_text(text_after)}</rich_text>"
     insert = f"{rt1}\n{cb}\n{rt2}\n"
 
     new_node = node_xml[:be] + insert + node_xml[be:]
-    old_raw = raw
     raw = raw[: span[0]] + new_node + raw[span[1] :]
     raw = _touch_ts(raw, node_id)
-    audit = _write_raw(old_raw, raw, str(node_id))
-    return f"Appended {syntax} codebox to node {node_id}.\n{audit}"
+    return _commit(f"Appended {syntax} codebox to node {node_id}.", old_raw, raw, {node_id})
 
 
 @mcp.tool()
@@ -826,10 +834,14 @@ def update_node_properties(node_id: int, name: Optional[str] = None, tags: Optio
         readonly: Read-only flag.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     raw = _read_raw()
+    _, root = _get_tree()
+    node = _find_by_id(root, node_id)
+    if node is not None and _master_id(node):
+        return f"Node {node_id} is shared: its properties live in node {_master_id(node)}. Edit that node instead."
     span = _find_node_span(raw, node_id)
     if span is None:
         return f"Node {node_id} not found."
@@ -864,8 +876,7 @@ def update_node_properties(node_id: int, name: Optional[str] = None, tags: Optio
     new_node = tag_str + node_xml[tag_end + 1 :]
     old_raw = raw
     raw = raw[: span[0]] + new_node + raw[span[1] :]
-    audit = _write_raw(old_raw, raw, str(node_id))
-    return f"Updated node {node_id}: {', '.join(changes)}.\n{audit}"
+    return _commit(f"Updated node {node_id}: {', '.join(changes)}.", old_raw, raw, {node_id})
 
 
 @mcp.tool()
@@ -876,13 +887,21 @@ def delete_node(node_id: int) -> str:
         node_id: Node ID.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
-    name = node.get("name", "") if node is not None else ""
-    n_children = (len(list(node.iter("node"))) - 1) if node is not None else 0
+    if node is None:
+        return f"Node {node_id} not found."
+    name = _resolve_shared(root, node).get("name", "")
+    doomed = {int(n.get("unique_id", "0")) for n in node.iter("node")}
+    n_children = len(doomed) - 1
+    orphans = [n.get("unique_id") for n in root.iter("node")
+               if _master_id(n) in doomed and int(n.get("unique_id", "0")) not in doomed]
+    if orphans:
+        return (f"Node {node_id} was not deleted: it holds the content of shared node(s) "
+                f"{', '.join(orphans)}. Delete those first.")
 
     raw = _read_raw()
     span = _find_node_span(raw, node_id)
@@ -897,13 +916,13 @@ def delete_node(node_id: int) -> str:
 
     old_raw = raw
     raw = raw[:start] + raw[span[1] :]
-    raw = _update_bookmarks_raw(raw, node_id, "remove")
-    audit = _write_raw(old_raw, raw, str(node_id))
+    for uid in doomed:
+        raw = _update_bookmarks_raw(raw, uid, "remove")
 
     msg = f"Deleted node '{name}' (ID {node_id})"
     if n_children:
         msg += f" and {n_children} child(ren)"
-    return msg + f".\n{audit}"
+    return _commit(msg + ".", old_raw, raw, doomed)
 
 
 @mcp.tool()
@@ -915,14 +934,14 @@ def move_node(node_id: int, new_parent_id: int = 0) -> str:
         new_parent_id: Destination parent (0 = top-level).
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
     if node is None:
         return f"Node {node_id} not found."
-    node_name = node.get("name", "")
+    node_name = _resolve_shared(root, node).get("name", "")
 
     if new_parent_id > 0:
         parent = _find_by_id(root, new_parent_id)
@@ -953,10 +972,8 @@ def move_node(node_id: int, new_parent_id: int = 0) -> str:
         return f"New parent {new_parent_id} not found after extraction."
     raw = raw[:pos] + "\n" + node_xml + "\n" + raw[pos:]
     raw = _touch_ts(raw, node_id)
-    audit = _write_raw(old_raw, raw, str(node_id))
-
     dest = "root" if new_parent_id == 0 else f"node {new_parent_id}"
-    return f"Moved '{node_name}' (ID {node_id}) to {dest}.\n{audit}"
+    return _commit(f"Moved '{node_name}' (ID {node_id}) to {dest}.", old_raw, raw, {node_id})
 
 
 @mcp.tool()
@@ -967,8 +984,8 @@ def add_bookmark(node_id: int) -> str:
         node_id: Node ID.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     _, root = _get_tree()
     node = _find_by_id(root, node_id)
@@ -983,8 +1000,8 @@ def add_bookmark(node_id: int) -> str:
     raw = _read_raw()
     old_raw = raw
     raw = _update_bookmarks_raw(raw, node_id, "add")
-    audit = _write_raw(old_raw, raw)
-    return f"Bookmarked '{node.get('name')}' (ID {node_id}).\n{audit}"
+    name = _resolve_shared(root, node).get("name", "")
+    return _commit(f"Bookmarked '{name}' (ID {node_id}).", old_raw, raw, set())
 
 
 @mcp.tool()
@@ -995,8 +1012,8 @@ def remove_bookmark(node_id: int) -> str:
         node_id: Node ID.
 
     Returns:
-        Confirmation message followed by byte-by-byte audit report.
-        On XML parse failure, backup is restored automatically (ROLLBACK).
+        Confirmation message followed by an audit report.
+        If verification fails, the original document is restored (ROLLBACK).
     """
     raw = _read_raw()
     bm = re.search(r'<bookmarks\s+list="([^"]*)"', raw)
@@ -1008,9 +1025,12 @@ def remove_bookmark(node_id: int) -> str:
 
     old_raw = raw
     raw = _update_bookmarks_raw(raw, node_id, "remove")
-    audit = _write_raw(old_raw, raw)
-    return f"Removed node {node_id} from bookmarks.\n{audit}"
+    return _commit(f"Removed node {node_id} from bookmarks.", old_raw, raw, set())
+
+
+def main() -> None:
+    mcp.run()
 
 
 if __name__ == "__main__":
-    mcp.run()
+    main()

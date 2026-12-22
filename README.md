@@ -1,64 +1,196 @@
-# CherryTree MCP Server
+<div align="center">
 
-MCP server que expõe leitura e escrita de arquivos CherryTree `.ctd` (XML) como ferramentas nativas do Claude Code.
+# 🍒 CherryTree MCP Server
 
-Suporta rich text, codeboxes, tabelas, imagens, âncoras e bookmarks. Todas as escritas passam por auditoria byte-a-byte automática comparando o backup com o arquivo resultante no disco.
+### Your CherryTree notes, now with an AI assistant.
 
-## Tools disponíveis
+Ask in plain language. Get real CherryTree nodes back,<br>
+with headings, colors, codeboxes, tables and links.
 
-### Leitura
-- `list_nodes` — listar nodes da árvore (com profundidade e breadcrumb)
-- `read_node` — ler conteúdo de um node (texto, formatação, widgets)
-- `search_nodes` — busca full-text em todos os nodes
-- `list_bookmarks` — listar nodes marcados como favoritos
+[![CherryTree](https://img.shields.io/badge/tested_with-CherryTree_1.7.4-B5122B?style=flat-square)](https://www.giuspen.net/cherrytree/)
+[![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![MCP](https://img.shields.io/badge/MCP-server-6E56CF?style=flat-square)](https://modelcontextprotocol.io/)
+[![License](https://img.shields.io/badge/license-MIT-3DA639?style=flat-square)](LICENSE)
+[![Tools](https://img.shields.io/badge/tools-13-2EA44F?style=flat-square)](#-all-13-tools)
 
-### Escrita
-- `create_node` — criar node (texto plano ou XML rico via `content_xml`)
-- `create_node_with_codebox` — criar node com codebox (ou XML rico via `content_xml`)
-- `update_node_content` — substituir ou append (texto plano ou XML rico via `content_xml`)
-- `append_codebox_to_node` — adicionar codebox ou XML rico a node existente
-- `update_node_properties` — alterar nome, tags, ícone, cor, readonly
-- `delete_node` — deletar node e filhos
-- `move_node` — mover node para outro pai
+[Install](#-install-in-one-command) •
+[What you can ask](#-what-you-can-ask) •
+[Tools](#-all-13-tools) •
+[Formatting](#-real-cherrytree-formatting) •
+[Safety](#-your-notes-are-safe) •
+[FAQ](#-faq)
 
-### Bookmarks
-- `add_bookmark` — adicionar node aos favoritos
-- `remove_bookmark` — remover node dos favoritos
+<a href="docs/demo.mp4"><img src="docs/demo.gif" alt="Demo: a prompt becomes a formatted CherryTree node, then nodes are created, renamed, edited, moved, deleted and bookmarked" width="860"></a>
 
-## Rich Text (`content_xml`)
+<b>▶ <a href="docs/demo.mp4">Watch the full demo with sound (89 seconds)</a></b><br>
+<sub>Real captures of CherryTree 1.7.4, with waiting time cut.</sub>
 
-Os tools de escrita aceitam `content_xml` para formatação completa do CherryTree:
+</div>
 
-```xml
-<rich_text scale="h1" foreground="#00000000ffff" weight="heavy">Título</rich_text>
-<rich_text>
-Texto normal com </rich_text>
-<rich_text weight="heavy">negrito</rich_text>
-<rich_text> e </rich_text>
-<rich_text style="italic">itálico</rich_text>
-<rich_text foreground="#e66100" weight="heavy"> e laranja bold</rich_text>
-<rich_text link="node 42">link interno</rich_text>
+---
+
+## 💡 Why
+
+You have years of notes in CherryTree. Your AI assistant can't see any of them, so you end up copying and pasting in both directions.
+
+This server connects the two. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/), so Claude Code and other MCP clients can work directly on your `.ctd` file.
+
+| | |
+|---|---|
+| 🔎 **Find anything** | Search titles, text, tags and code across the whole tree |
+| 🌳 **Manage the tree** | Create nodes and subnodes, rename, move, bookmark and delete them |
+| 🎨 **Write with style** | Headings, bold, colors, highlights, links, codeboxes and tables |
+| ⚡ **See it live** | CherryTree can reload the document by itself after each change |
+| 🔒 **Stay safe** | Every write is backed up, checked node by node, and undone if anything else changed |
+
+## 🚀 Install in one command
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and a CherryTree document saved as `.ctd`. For Claude Code:
+
+```bash
+claude mcp add cherrytree -s user \
+  -e CHERRYTREE_FILE="/absolute/path/to/notes.ctd" \
+  -- uvx --from git+https://github.com/lucaszarzur/cherrytree-mcp cherrytree-mcp
 ```
 
-### Atributos suportados em `<rich_text>`
+Restart Claude Code and ask: *"What's in my CherryTree notes?"*
 
-| Atributo | Valores | Exemplo |
-|----------|---------|---------|
-| `weight` | `heavy` | bold |
-| `foreground` | `#RRRRGGGGBBBB` (48-bit GTK) | `#00000000ffff` (azul) |
-| `background` | `#RRRRGGGGBBBB` | highlight |
-| `style` | `italic` | itálico |
-| `underline` | `single` | sublinhado |
-| `strikethrough` | `true` | riscado |
-| `scale` | `h1`-`h6`, `small`, `sup`, `sub` | headings |
-| `family` | `monospace` | monoespaçado |
-| `justification` | `left`, `center`, `right`, `fill` | alinhamento |
-| `link` | `webs URL`, `node UID`, `file BASE64`, `fold BASE64` | links |
-| `indent` | `1`-`3` | indentação |
+<details>
+<summary><b>Other MCP clients (JSON configuration)</b></summary>
 
-### Widgets (posicionados por `char_offset`)
+<br>
 
-Widgets são renderizados inline na posição `char_offset` (contagem de chars no texto concatenado dos `<rich_text>`). Cada widget ocupa exatamente 1 caractere no buffer.
+For clients that use the common `mcpServers` format:
+
+```json
+{
+  "mcpServers": {
+    "cherrytree": {
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/lucaszarzur/cherrytree-mcp", "cherrytree-mcp"],
+      "env": { "CHERRYTREE_FILE": "/absolute/path/to/notes.ctd" }
+    }
+  }
+}
+```
+
+</details>
+
+<details>
+<summary><b>Install from a local clone</b></summary>
+
+<br>
+
+```bash
+git clone https://github.com/lucaszarzur/cherrytree-mcp.git
+cd cherrytree-mcp
+python3 -m venv .venv
+.venv/bin/pip install -e .
+
+claude mcp add cherrytree -s user \
+  -e CHERRYTREE_FILE="/absolute/path/to/notes.ctd" \
+  -- "$PWD/.venv/bin/cherrytree-mcp"
+```
+
+</details>
+
+### ⚡ Turn on live updates
+
+In CherryTree, open **Preferences → Miscellaneous** and enable **Reload After External Update to CT\* File**. CherryTree checks the file every 5 seconds and reloads it when the assistant changes something.
+
+> [!TIP]
+> Save your work in CherryTree before asking for changes. If it has unsaved edits when the file changes, it asks whether to save them, and saving would overwrite what the assistant wrote.
+
+## 💬 What you can ask
+
+| You say | What happens |
+|---|---|
+| *"Find my notes about restic"* | Searches titles, text, tags and codeboxes |
+| *"Write a restore runbook under Backups"* | Creates a formatted subnode with code and a table |
+| *"Add a step to check the result"* | Appends to the node and keeps the rest of it |
+| *"Summarize everything under Projects"* | Reads the branch and answers in the chat |
+| *"Rename Garden to Garden lights and make it green"* | Updates the title and color |
+| *"Move Travel under Personal and delete Recipes"* | Reorganizes the tree |
+| *"Bookmark the runbook"* | Adds it to your CherryTree bookmarks |
+
+## 🧰 All 13 tools
+
+**📖 Read**
+
+| Tool | What it does |
+|---|---|
+| `list_nodes` | Shows the node tree, with the depth you choose |
+| `read_node` | Reads text, formatting, codeboxes, tables, anchors and image details |
+| `search_nodes` | Searches titles, text, tags and codeboxes, ignoring case |
+| `list_bookmarks` | Lists bookmarked nodes |
+
+**✏️ Create and edit**
+
+| Tool | What it does |
+|---|---|
+| `create_node` | Creates a node, or a subnode when given a parent, as plain or rich text |
+| `create_node_with_codebox` | Creates a node or subnode with a codebox inside |
+| `update_node_content` | Replaces the content of a node, or appends to it |
+| `append_codebox_to_node` | Adds a codebox or rich content to the end of a node |
+| `update_node_properties` | Changes title, tags, icon, color, bold and read-only |
+
+**🗂️ Organize**
+
+| Tool | What it does |
+|---|---|
+| `move_node` | Moves a node, with its subnodes, under another parent |
+| `delete_node` | Deletes a node **and all its subnodes** |
+| `add_bookmark` | Bookmarks a node |
+| `remove_bookmark` | Removes a bookmark |
+
+> [!WARNING]
+> `update_node_content` replaces the whole node by default, including images and tables. With `append=True` it adds to the end instead.
+
+## 🎨 Real CherryTree formatting
+
+The assistant writes native CherryTree content, so everything stays editable in the app:
+
+<div align="center">
+<img src="docs/screenshot.png" alt="A node written through the server, open in CherryTree 1.7.4" width="860">
+</div>
+
+Text styles, codeboxes, tables, anchors and links all go through one parameter, `content_xml`, which uses CherryTree's own XML. You don't have to write it, the assistant does:
+
+```xml
+<rich_text scale="h1" foreground="#1a1a5f5fb4b4">Restore from backup</rich_text>
+<rich_text>
+
+Use this when a disk fails. </rich_text>
+<rich_text weight="heavy" foreground="#c0c01c1c2828">Test it once a month.</rich_text>
+```
+
+<details>
+<summary><b>📋 Supported <code>&lt;rich_text&gt;</code> attributes</b></summary>
+
+<br>
+
+| Attribute | Values | Effect |
+|---|---|---|
+| `weight` | `heavy` | Bold |
+| `style` | `italic` | Italic |
+| `underline` | `single` | Underline |
+| `strikethrough` | `true` | Strikethrough |
+| `foreground` | `#RRRRGGGGBBBB` (48-bit GTK) | Text color |
+| `background` | `#RRRRGGGGBBBB` (48-bit GTK) | Highlight color |
+| `scale` | `h1` to `h6`, `small`, `sup`, `sub` | Headings and text size |
+| `family` | `monospace` | Monospaced text |
+| `justification` | `left`, `center`, `right`, `fill` | Alignment |
+| `indent` | `1` to `3` | Indentation level |
+| `link` | `webs URL`, `node UID`, `file BASE64`, `fold BASE64` | Web, node, file or folder link |
+
+</details>
+
+<details>
+<summary><b>🧩 Widgets: codeboxes, tables and anchors</b></summary>
+
+<br>
+
+Widgets are placed inline by `char_offset`: their position in the concatenated text of all `<rich_text>` segments. Each widget takes up exactly one character in that count.
 
 ```xml
 <codebox char_offset="42" justification="left" frame_width="700"
@@ -66,105 +198,134 @@ Widgets são renderizados inline na posição `char_offset` (contagem de chars n
          syntax_highlighting="python3" highlight_brackets="1"
          show_line_numbers="0">print("hello")</codebox>
 
+<!-- The header row goes last -->
 <table char_offset="100" col_min="40" col_max="400"
        col_widths="200,200" is_light="0">
-  <row><cell>valor1</cell><cell>valor2</cell></row>
-  <row><cell>header1</cell><cell>header2</cell></row>
+  <row><cell>value 1</cell><cell>value 2</cell></row>
+  <row><cell>header 1</cell><cell>header 2</cell></row>
 </table>
 
-<encoded_png char_offset="50" anchor="nome_ancora"/>
+<encoded_png char_offset="50" anchor="anchor_name"/>
 ```
 
-## Arquitetura
+</details>
 
-- **Leituras** usam `lxml` para parsing/queries XML (seguro, sem write-back)
-- **Escritas** usam manipulação de string raw para evitar normalização de `\r` que corrompe `char_offset` em nodes não editados (bug do `lxml`/`ET` ao serializar)
-- **Backup** com timestamp criado automaticamente antes de cada escrita em `.cherrytree-backups/` (mantém os últimos 10)
-- **Auditoria** byte-a-byte após cada escrita: lê backup e arquivo novo do disco, compara prefixo/sufixo, identifica node alterado, conta total de nodes, valida XML
+## 🔒 Your notes are safe
+
+Letting an AI edit years of notes should not require faith. Every write goes through the same steps:
+
+```mermaid
+flowchart LR
+    A[Request] --> B[Back up]
+    B --> C[Write]
+    C --> D[Compare every node<br>with the backup]
+    D --> E{Only the target<br>changed?}
+    E -- Yes --> F[Report]
+    E -- No --> G[Restore the original]
+    G --> F
+```
+
+The assistant gets a report like this one after each change:
+
+```text
+Created node 'Restore runbook' (ID 7) under node 3.
+[AUDIT] readback 3,081 bytes: OK
+  size: 1,898 -> 3,081 bytes (+1,183)
+  first change at character 1,033
+  XML parse: OK
+  nodes: 6 -> 7
+  added: 7
+  untouched nodes: 6 verified, all identical
+  backup: homelab_20261222_023049_405070.ctd
+```
+
+- **Automatic undo.** If the result is not valid XML, or any other node changed, the original document is restored.
+- **No half-written files.** The new version replaces the old one in a single step.
+- **No silent conflicts.** If another program changes the file during an operation, nothing is written.
+- **Read-only nodes are respected.** Their content can't be edited until you unlock them.
+- **Untouched nodes keep their exact bytes.** The file is edited in place, not regenerated.
 
 ### Backups
 
-Toda operação de escrita cria um backup **antes** de modificar o arquivo:
-
-```
-Documents/.cherrytree-backups/
-  Anotações_20260821_000345.ctd
-  Anotações_20260821_000639.ctd
-  Anotações_20260821_001800.ctd
-  ...
-```
-
-- Formato: `{nome}_{YYYYMMDD_HHMMSS}.ctd`
-- Retenção: últimos 10 backups (mais antigos são removidos automaticamente)
-- Localização: subpasta `.cherrytree-backups/` no mesmo diretório do arquivo `.ctd`
-
-Para restaurar manualmente:
-```bash
-cp "Documents/.cherrytree-backups/Anotações_20260821_000345.ctd" "Documents/Anotações.ctd"
-```
-
-### Formato de auditoria
-
-Toda operação de escrita retorna um relatório como:
-
-```
-[AUDIT] readback 45,120,109 bytes: OK
-  delta: +252 bytes (45,119,857 -> 45,120,109)
-  change region: bak[45,119,844:45,119,844] -> disk[45,119,844:45,120,096]
-  prefix (45,119,844 bytes): OK
-  suffix (13 bytes): OK
-  nodes: 5304 (backup) -> 5305 (disco) [+1]
-  node adicionado: 6481 "Nome do Node" (alvo)
-  integridade: OK
-  XML parse: OK
-```
-
-Se qualquer byte fora da região alvo diferir entre backup e disco, o relatório exibe `CORRUPTED!` e `INTEGRITY FAILURE`.
-
-Todas as write tools retornam o relatório de auditoria na resposta. Em caso de falha no XML parse, o backup é restaurado automaticamente:
-
-```
-  XML parse: FAILED — <detalhes do erro>
-  ROLLBACK: backup restaurado automaticamente
-```
-
-## Instalação
-
-### 1. Criar virtualenv e instalar dependências
+The last 10 versions are kept next to your document, in `.cherrytree-backups/`. To go back, close CherryTree and copy one over:
 
 ```bash
-cd ~/cherrytree-mcp
-python3 -m venv .venv
-.venv/bin/pip install -e .
+cp ".cherrytree-backups/notes_20261222_023049_405070.ctd" "notes.ctd"
 ```
 
-### 2. Configurar o MCP no Claude Code
+## ❓ FAQ
+
+<details>
+<summary><b>Does it work with <code>.ctb</code>, multi-file or password-protected documents?</b></summary>
+
+<br>
+
+Not today. It works with single-file XML documents (`.ctd`). You can convert a document in CherryTree with **File → Save As**.
+
+</details>
+
+<details>
+<summary><b>Do my notes leave my computer?</b></summary>
+
+<br>
+
+The server runs locally and makes no network requests. The notes your assistant reads become part of its conversation, so they are sent to the AI provider you use, unless the model runs locally.
+
+</details>
+
+<details>
+<summary><b>Can I keep CherryTree open?</b></summary>
+
+<br>
+
+Yes. Turn on [live updates](#-turn-on-live-updates) and save your edits before asking for changes.
+
+</details>
+
+<details>
+<summary><b>Is it fast with large documents?</b></summary>
+
+<br>
+
+In our test, creating a node in a 44 MB document took 0.75 seconds, including the backup and the check of all 1,099 existing nodes.
+
+</details>
+
+<details>
+<summary><b>What about shared nodes?</b></summary>
+
+<br>
+
+They can be read normally. To edit one, the server points the assistant to the original node. It also refuses to delete a node whose content is still shared elsewhere.
+
+</details>
+
+<details>
+<summary><b>Which versions were tested?</b></summary>
+
+<br>
+
+CherryTree 1.7.4 on Linux: live reload after each kind of write, plus opening, saving and comparing a document created by the server.
+
+</details>
+
+## 🛠️ Development
 
 ```bash
-claude mcp add cherrytree -s user \
-  -e CHERRYTREE_FILE="/caminho/para/seu/arquivo.ctd" \
-  -- /caminho/para/cherrytree-mcp/.venv/bin/python \
-     /caminho/para/cherrytree-mcp/server.py
+git clone https://github.com/lucaszarzur/cherrytree-mcp.git
+cd cherrytree-mcp
+uv run pytest
 ```
 
-### 3. Reiniciar o Claude Code
+Tests run on temporary documents and never touch your notes. Bug reports and pull requests are welcome.
 
-As tools aparecem automaticamente como `mcp__cherrytree__<tool_name>`.
+## 📄 License
 
-## Variáveis de ambiente
+[MIT](LICENSE). CherryTree itself, including the icons and screens shown in the demo, belongs to its authors and is licensed under the GPL-3.0-or-later. Demo music: ["Espelhar" by fupi](https://opengameart.org/content/espelhar-loud-melodic-edm), CC0.
 
-| Variável | Descrição |
-|----------|-----------|
-| `CHERRYTREE_FILE` | Caminho absoluto para o arquivo `.ctd` do CherryTree |
+---
 
-## Requisitos
-
-- Python >= 3.11
-- CherryTree v1.x (formato `.ctd` XML, não `.ctb` SQLite)
-- Dependências: `mcp[cli]>=1.0.0`, `lxml>=5.0.0`
-
-## Limitações
-
-- Apenas formato `.ctd` (XML). Arquivos `.ctb` (SQLite) não são suportados.
-- O CherryTree precisa ser recarregado (fechar/abrir ou trocar de node) após edições via MCP para refletir as mudanças na UI.
-- Operações de escrita com `append=False` em `update_node_content` substituem todo o conteúdo do node (texto, codeboxes, imagens, tabelas).
+<div align="center">
+<sub>An independent community project, not affiliated with CherryTree.<br>
+<a href="https://github.com/giuspen/cherrytree">CherryTree</a> is created by Giuseppe Penone and Evgenii Gurianov.</sub>
+</div>
