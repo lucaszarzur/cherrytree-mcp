@@ -20,9 +20,9 @@ with headings, colors, codeboxes, tables and links.
 [Safety](#-your-notes-are-safe) •
 [FAQ](#-faq)
 
-<a href="docs/demo.mp4"><img src="docs/demo.gif" alt="Demo: a prompt becomes a formatted CherryTree node, then nodes are created, renamed, edited, moved, deleted and bookmarked" width="860"></a>
+<a href="docs/demo.mp4"><img src="docs/demo.gif" alt="Demo: a question is answered from the notes, a prompt becomes a formatted CherryTree node, then nodes are created, renamed, edited, moved, deleted and bookmarked" width="860"></a>
 
-<b>▶ <a href="docs/demo.mp4">Watch the full demo with sound (89 seconds)</a></b><br>
+<b>▶ <a href="docs/demo.mp4">Watch the full demo with sound (1 min 43 s)</a></b><br>
 <sub>Real captures of CherryTree 1.7.4, with waiting time cut.</sub>
 
 </div>
@@ -327,5 +327,5 @@ Tests run on temporary documents and never touch your notes. Bug reports and pul
 
 <div align="center">
 <sub>An independent community project, not affiliated with CherryTree.<br>
-<a href="https://github.com/giuspen/cherrytree">CherryTree</a> is created by Giuseppe Penone and Evgenii Gurianov.</sub>
+<a href="https://github.com/giuspen/cherrytree">CherryTree</a> is written by <a href="https://github.com/giuspen">Giuseppe Penone</a> and <a href="https://github.com/txe">Evgenii Gurianov</a>.</sub>
 </div>
