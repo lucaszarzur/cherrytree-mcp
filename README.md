@@ -13,6 +13,7 @@ with headings, colors, codeboxes, tables and links.
 [![License](https://img.shields.io/badge/license-MIT-3DA639?style=flat-square)](LICENSE)
 [![Tools](https://img.shields.io/badge/tools-13-2EA44F?style=flat-square)](#-all-13-tools)
 
+[Why](#-why-i-built-this) •
 [Install](#-install-in-one-command) •
 [What you can ask](#-what-you-can-ask) •
 [Tools](#-all-13-tools) •
@@ -29,11 +30,17 @@ with headings, colors, codeboxes, tables and links.
 
 ---
 
-## 💡 Why
+## 💡 Why I built this
 
-You have years of notes in CherryTree. Your AI assistant can't see any of them, so you end up copying and pasting in both directions.
+I have been using CherryTree for more than 6 years. My main document has **over 5,500 nodes** and more than 6 million characters of real work and personal notes, in a single 49 MB `.ctd` file.
 
-This server connects the two. It speaks the [Model Context Protocol](https://modelcontextprotocol.io/), so Claude Code and other MCP clients can work directly on your `.ctd` file.
+I use it every day, and at that size, writing, searching, editing and keeping everything organized by hand was becoming almost impossible. My AI assistant could help, but it couldn't see any of it, so I kept copying and pasting in both directions.
+
+I didn't want to leave CherryTree, so I connected the two. Today I use this server on that same document.
+
+## ✨ What it does
+
+The server speaks the [Model Context Protocol](https://modelcontextprotocol.io/), so Claude Code and other MCP clients can work directly on your `.ctd` file.
 
 | | |
 |---|---|
